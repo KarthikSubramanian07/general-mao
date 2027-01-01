@@ -15,7 +15,7 @@
     "@mao/ai": "*",
     "@mao/engine": "*",
     "@mao/protocol": "*",
-    "hono": "^4.13.26",
+    "hono": "^5.0.6",
     "partyserver": "0.5.10"
   },
   "devDependencies": {
