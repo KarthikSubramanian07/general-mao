@@ -15,12 +15,12 @@
     "@mao/ai": "*",
     "@mao/engine": "*",
     "@mao/protocol": "*",
-    "hono": "^4.13.18",
+    "hono": "^4.13.26",
     "partyserver": "0.5.10"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.8.5",
-    "vitest": "^5.1.0",
-    "wrangler": "^4.163.0"
+    "@cloudflare/vitest-plugin": "^1.10.1",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.169.1"
   }
 }
