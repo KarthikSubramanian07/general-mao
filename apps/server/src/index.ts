@@ -89,7 +89,10 @@ app.post("/api/tables", async (c) => {
     return c.json({ error: "too many tables; wait a minute" }, 429);
   }
 
-  const body = await c.req.json().catch(() => ({}));
+  // Any JSON value can arrive here, so each field is checked before it is used.
+  const body = await c.req
+    .json<{ config?: unknown; byoRules?: unknown } | null>()
+    .catch(() => null);
   const parsed = tableConfigInputSchema.safeParse(body?.config ?? {});
   if (!parsed.success) {
     return c.json({ error: "invalid config" }, 400);
