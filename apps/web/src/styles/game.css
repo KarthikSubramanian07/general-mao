@@ -509,6 +509,14 @@
 }
 
 /* ---- mobile: rail becomes a drawer ------------------------------------- */
+/* The rail fills its row but never sets its height, so a long ledger scrolls
+   instead of pushing the hand off the screen. */
+@media (min-width: 901px) {
+  .table-rail {
+    height: 0;
+    min-height: 100%;
+  }
+}
 @media (max-width: 900px) {
   .table-room {
     grid-template-columns: 1fr;
