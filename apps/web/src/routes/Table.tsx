@@ -11,6 +11,7 @@ import { SkipLink } from "../components/SkipLink.js";
 import { Toasts } from "../components/Toasts.js";
 import { getName, setName as persistName } from "../lib/identity.js";
 import { useTable } from "../lib/useTable.js";
+import { NotFound } from "./NotFound.js";
 
 const SUIT_GLYPH: Record<Suit, string> = { clubs: "♣", diamonds: "♦", hearts: "♥", spades: "♠" };
 const SUIT_NAME: Record<Suit, string> = {
@@ -114,6 +115,8 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
     send({ t: "set-name", name: n });
     setNeedsName(false);
   };
+
+  if (t.missing) return <NotFound />;
 
   if (!state || !you) {
     return (

@@ -36,6 +36,7 @@ import {
 } from "@mao/protocol";
 import { type Connection, type ConnectionContext, Server } from "partyserver";
 import type { Env } from "./env.js";
+import { refuseConnection } from "./refuse.js";
 
 interface ConnState {
   playerId: string;
@@ -131,6 +132,7 @@ export class TableServer extends Server<Env> {
   // -- connections ---------------------------------------------------------
 
   override async onConnect(conn: Connection, ctx: ConnectionContext): Promise<void> {
+    if (!this.meta.inited) return refuseConnection(conn);
     const url = new URL(ctx.request.url);
     let playerId = url.searchParams.get("id") ?? crypto.randomUUID();
     const offeredToken = url.searchParams.get("token") ?? "";

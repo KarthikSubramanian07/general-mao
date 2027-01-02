@@ -26,6 +26,8 @@ export interface Toast {
 
 export interface TableView {
   status: "connecting" | "open" | "closed";
+  /** The server says no table exists under this code. */
+  missing: boolean;
   youId: string | null;
   state: PublicGameState | null;
   you: SelfView | null;
@@ -41,6 +43,7 @@ let sysSeq = 1;
 export function useTable(code: string, spectate: boolean) {
   const [view, setView] = useState<TableView>({
     status: "connecting",
+    missing: false,
     youId: null,
     state: null,
     you: null,
@@ -136,6 +139,11 @@ export function useTable(code: string, spectate: boolean) {
           pushToast(msg.level, msg.text);
           break;
         case "error":
+          if (msg.code === "no_table") {
+            socket.close();
+            setView((v) => ({ ...v, missing: true }));
+            break;
+          }
           pushToast("error", msg.message);
           break;
       }
