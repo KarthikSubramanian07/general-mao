@@ -54,20 +54,23 @@ export function toPublicState(
   };
 }
 
+/** What a viewer without a proven seat sees of themselves: no hand, no powers. */
+export function toSpectatorView(playerId: string): SelfView {
+  return {
+    id: playerId,
+    name: "",
+    seat: null,
+    spectator: true,
+    hand: [],
+    isYourTurn: false,
+    isHost: false,
+  };
+}
+
 export function toSelfView(state: GameState, playerId: string): SelfView {
   const seatIndex = state.seats.findIndex((s) => s.playerId === playerId);
   const seat = state.seats[seatIndex];
-  if (!seat) {
-    return {
-      id: playerId,
-      name: "",
-      seat: null,
-      spectator: true,
-      hand: [],
-      isYourTurn: false,
-      isHost: false,
-    };
-  }
+  if (!seat) return toSpectatorView(playerId);
   return {
     id: playerId,
     name: seat.name,

@@ -19,9 +19,11 @@ import {
   GENERAL_LINES,
   playCard,
   postChat,
+  type Seat,
   type SecretRuleset,
   toPublicState,
   toSelfView,
+  toSpectatorView,
   validateRuleset,
 } from "@mao/engine";
 import {
@@ -38,6 +40,10 @@ import type { Env } from "./env.js";
 interface ConnState {
   playerId: string;
   name: string;
+  /**
+   * False only once this connection has proved it holds the seat of `playerId`.
+   * Player ids are public, so matching the id alone is never proof.
+   */
   spectator: boolean;
   lastChatAt: number;
 }
@@ -184,7 +190,7 @@ export class TableServer extends Server<Env> {
     }
 
     await this.persist();
-    const seated = this.state.seats.find((s) => s.playerId === playerId);
+    const seated = this.seatOf(conn.state as ConnState);
     this.send(conn, {
       t: "welcome",
       youId: playerId,
@@ -210,12 +216,10 @@ export class TableServer extends Server<Env> {
   override async onClose(conn: Connection): Promise<void> {
     const cs = conn.state as ConnState | undefined;
     if (!cs) return;
-    const seat = this.state.seats.find((s) => s.playerId === cs.playerId);
+    const seat = this.seatOf(cs);
     if (seat) {
       // Keep the seat and the hand so the player can rejoin intact.
-      const stillHere = Array.from(this.getConnections()).some(
-        (c) => c !== conn && (c.state as ConnState | undefined)?.playerId === cs.playerId,
-      );
+      const stillHere = this.seatConnections(cs.playerId).some((c) => c !== conn);
       if (!stillHere) seat.connected = false;
     }
     await this.persist();
@@ -229,7 +233,7 @@ export class TableServer extends Server<Env> {
       case "ping":
         return;
       case "set-name":
-        return this.handleSetName(cs, msg.name);
+        return this.handleSetName(conn, cs, msg.name);
       case "sit":
         return this.handleSit(conn, cs);
       case "stand":
@@ -257,14 +261,26 @@ export class TableServer extends Server<Env> {
     }
   }
 
-  private isHost(cs: ConnState): boolean {
-    const seat = this.state.seats.find((s) => s.playerId === cs.playerId);
-    return !!seat?.isHost;
+  /** The seat this connection may act for, or undefined for a spectator. */
+  private seatOf(cs: ConnState): Seat | undefined {
+    if (cs.spectator) return undefined;
+    return this.state.seats.find((s) => s.playerId === cs.playerId);
   }
 
-  private async handleSetName(cs: ConnState, name: string): Promise<void> {
-    cs.name = name;
-    const seat = this.state.seats.find((s) => s.playerId === cs.playerId);
+  private seatConnections(playerId: string): Connection[] {
+    return Array.from(this.getConnections()).filter((c) => {
+      const cs = c.state as ConnState | undefined;
+      return !!cs && !cs.spectator && cs.playerId === playerId;
+    });
+  }
+
+  private isHost(cs: ConnState): boolean {
+    return !!this.seatOf(cs)?.isHost;
+  }
+
+  private async handleSetName(conn: Connection, cs: ConnState, name: string): Promise<void> {
+    conn.setState({ ...cs, name });
+    const seat = this.seatOf(cs);
     if (seat) seat.name = name;
     await this.persist();
     this.syncAll();
@@ -287,8 +303,7 @@ export class TableServer extends Server<Env> {
       place: null,
       secret,
     });
-    cs.spectator = false;
-    conn.setState({ ...cs });
+    conn.setState({ ...cs, spectator: false });
     this.send(conn, {
       t: "welcome",
       youId: cs.playerId,
@@ -301,12 +316,15 @@ export class TableServer extends Server<Env> {
 
   private async handleStand(cs: ConnState): Promise<void> {
     if (this.state.phase !== "lobby") return;
-    const idx = this.state.seats.findIndex((s) => s.playerId === cs.playerId);
-    if (idx < 0) return;
-    const wasHost = this.state.seats[idx]?.isHost;
-    this.state.seats.splice(idx, 1);
-    if (wasHost && this.state.seats[0]) this.state.seats[0].isHost = true;
-    cs.spectator = true;
+    const seat = this.seatOf(cs);
+    if (!seat) return;
+    this.state.seats.splice(this.state.seats.indexOf(seat), 1);
+    if (seat.isHost && this.state.seats[0]) this.state.seats[0].isHost = true;
+    // Every tab of this player loses the claim, or one left open would see the
+    // hand of whoever sits down under the same id next.
+    for (const c of this.seatConnections(cs.playerId)) {
+      c.setState({ ...(c.state as ConnState), spectator: true });
+    }
     await this.persist();
     this.syncAll();
   }
@@ -389,8 +407,8 @@ export class TableServer extends Server<Env> {
 
   private async handleChat(cs: ConnState, text: string): Promise<void> {
     // Spectators must not speak (or trigger billable speech judgment).
-    const seat = this.state.seats.find((s) => s.playerId === cs.playerId);
-    if (!seat || cs.spectator) return;
+    const seat = this.seatOf(cs);
+    if (!seat) return;
 
     const now = Date.now();
     if (now - cs.lastChatAt < CHAT_COOLDOWN_MS) return;
@@ -429,7 +447,7 @@ export class TableServer extends Server<Env> {
   }
 
   private async handlePointOfOrder(cs: ConnState, engage: boolean): Promise<void> {
-    if (!this.state.seats.some((s) => s.playerId === cs.playerId)) return;
+    if (!this.seatOf(cs)) return;
     if (engage && this.state.phase === "playing") this.state.phase = "point-of-order";
     else if (!engage && this.state.phase === "point-of-order") this.state.phase = "playing";
     else return;
@@ -485,7 +503,7 @@ export class TableServer extends Server<Env> {
     if (!cs) return;
     const now = Date.now();
     const publicState = toPublicState(this.state, now, this.reveal());
-    const you = toSelfView(this.state, cs.playerId);
+    const you = cs.spectator ? toSpectatorView(cs.playerId) : toSelfView(this.state, cs.playerId);
     const chat = this.state.chat.slice(-60);
     this.send(conn, { t: "snapshot", state: publicState, you, chat });
   }
