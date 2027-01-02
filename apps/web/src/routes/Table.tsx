@@ -1,6 +1,6 @@
 import type { Card, Difficulty, PublicGameState, RulesetMode, SelfView, Suit } from "@mao/protocol";
 import { cardId, SUITS } from "@mao/protocol";
-import type { FormEvent, ReactNode, RefObject } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { CardBack, CardStack, PlayingCard } from "../components/Card.js";
@@ -37,7 +37,6 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
   const [nameDraft, setNameDraft] = useState("");
   const [needsName, setNeedsName] = useState(() => !getName());
   const prevIds = useRef<Set<string> | null>(null);
-  const nameDialogRef = useRef<HTMLDialogElement>(null);
   const railId = useId();
 
   // Mark newly-arrived cards so they play the deal/penalty slide. On first load
@@ -58,16 +57,6 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
     const timer = setTimeout(() => setFreshCards(new Set()), 440);
     return () => clearTimeout(timer);
   }, [handKey, paused]);
-
-  useEffect(() => {
-    const dialog = nameDialogRef.current;
-    if (!dialog) return;
-    if (needsName) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [needsName]);
 
   useEffect(() => {
     if (!railOpen) return;
@@ -137,7 +126,6 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
           </p>
         </main>
         <NameDialog
-          dialogRef={nameDialogRef}
           open={needsName}
           value={nameDraft}
           onChange={setNameDraft}
@@ -340,7 +328,6 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
 
       <Toasts toasts={toasts} onDismiss={dismissToast} />
       <NameDialog
-        dialogRef={nameDialogRef}
         open={needsName}
         value={nameDraft}
         onChange={setNameDraft}
@@ -351,17 +338,30 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
 }
 
 function NameDialog({
-  dialogRef,
+  open,
   value,
   onChange,
   onSubmit,
 }: {
-  dialogRef: RefObject<HTMLDialogElement | null>;
   open: boolean;
   value: string;
   onChange: (v: string) => void;
   onSubmit: (e: FormEvent) => void;
 }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  // Lives here, not in Table: the loading screen and the room each mount their own
+  // dialog, and the second one has to open too.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
   return (
     <dialog
       ref={dialogRef}
