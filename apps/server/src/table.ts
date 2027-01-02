@@ -17,6 +17,8 @@ import {
   type Emissions,
   type GameState,
   GENERAL_LINES,
+  maxSeatsFor,
+  penalizeJudged,
   playCard,
   postChat,
   type Seat,
@@ -347,7 +349,7 @@ export class TableServer extends Server<Env> {
   }
 
   private async handleConfig(cs: ConnState, config: Partial<TableConfig>): Promise<void> {
-    if (!this.isHost(cs) || this.state.phase !== "lobby") return;
+    if (!this.isHost(cs) || this.state.phase !== "lobby" || this.starting) return;
     this.meta.config = sanitizeConfig(config, this.meta.config);
     this.state.config = this.meta.config;
     await this.persist();
@@ -355,22 +357,26 @@ export class TableServer extends Server<Env> {
   }
 
   private async handleStart(cs: ConnState): Promise<void> {
-    if (!this.isHost(cs) || this.state.phase !== "lobby" || this.starting) return;
-    if (this.state.seats.length < 2) {
-      this.announce({
-        t: "toast",
-        level: "warn",
-        text: "The General requires at least two players.",
-      });
-      return;
-    }
+    if (!this.isHost(cs) || this.state.phase !== "lobby") return;
+    await this.convene();
+  }
+
+  /**
+   * Draw up rules and deal. Drafting can take a while and the table keeps
+   * answering other messages meanwhile, so the seats are checked again after it.
+   */
+  private async convene(): Promise<void> {
+    if (this.starting || !this.enoughPlayers()) return;
     this.starting = true;
     try {
       const seed = `${this.name}:${crypto.randomUUID()}`;
-      this.state.seed = seed;
       const ruleset = await this.generateRuleset(seed);
+      if (!this.enoughPlayers()) return;
+      const rematch = this.state.phase === "finished";
+      this.state.seed = seed;
       this.ruleset = ruleset;
       dealRound(this.state, ruleset, Date.now());
+      if (rematch) this.state.chat = [];
       await this.persist();
       this.announce({ t: "system", text: GENERAL_LINES.onlyRule });
       this.announce({ t: "system", text: GENERAL_LINES.matchBegins });
@@ -378,6 +384,16 @@ export class TableServer extends Server<Env> {
     } finally {
       this.starting = false;
     }
+  }
+
+  private enoughPlayers(): boolean {
+    if (this.state.seats.length >= 2) return true;
+    this.announce({
+      t: "toast",
+      level: "warn",
+      text: "The General requires at least two players.",
+    });
+    return false;
   }
 
   private async generateRuleset(seed: string): Promise<SecretRuleset> {
@@ -390,8 +406,10 @@ export class TableServer extends Server<Env> {
       playerCount: this.state.seats.length,
     };
     const ruleset = await this.ai.generateRuleset(req);
-    // Defense in depth: never seat an inconsistent General.
-    if (!validateRuleset(ruleset).ok) {
+    // Defense in depth: never seat an inconsistent General, or one who deals more
+    // cards than the deck holds for everyone seated by now.
+    const dealable = this.state.seats.length <= maxSeatsFor(ruleset.base.handSize);
+    if (!dealable || !validateRuleset(ruleset).ok) {
       return new StubAIProvider().generateRuleset(req);
     }
     return ruleset;
@@ -443,24 +461,25 @@ export class TableServer extends Server<Env> {
     if (this.state.chat.length > 200) this.state.chat.shift();
     this.announce({ t: "chat", message });
 
-    if (this.ruleset && this.state.phase === "playing") {
-      const aiVerdicts = await this.judgeSemantic(text);
-      const em = postChat(this.state, this.ruleset, message, { now, aiVerdicts });
-      this.emit(em);
-    }
+    const ruleset = this.state.phase === "playing" ? this.ruleset : null;
+    if (ruleset) this.emit(postChat(this.state, ruleset, message, { now }));
     await this.persist();
     this.syncAll();
+    if (ruleset && !seat.finished) await this.judgeLine(ruleset, cs.playerId, text);
   }
 
-  private async judgeSemantic(text: string): Promise<Record<string, boolean>> {
-    const verdicts: Record<string, boolean> = {};
-    if (!this.ruleset) return verdicts;
-    for (const rule of this.ruleset.rules) {
+  /** Apply the speech rules that need judgment, unless the match ended meanwhile. */
+  private async judgeLine(ruleset: SecretRuleset, playerId: string, text: string): Promise<void> {
+    const broken = new Set<string>();
+    for (const rule of ruleset.rules) {
       if (rule.kind === "prohibition" && "semantic" in rule.forbid) {
-        verdicts[rule.id] = await this.ai.judgeSpeech(text, rule.forbid.semantic);
+        if (await this.ai.judgeSpeech(text, rule.forbid.semantic)) broken.add(rule.id);
       }
     }
-    return verdicts;
+    if (broken.size === 0 || this.ruleset !== ruleset) return;
+    this.emit(penalizeJudged(this.state, ruleset, playerId, broken, { now: Date.now() }));
+    await this.persist();
+    this.syncAll();
   }
 
   private async handlePointOfOrder(cs: ConnState, engage: boolean): Promise<void> {
@@ -473,22 +492,8 @@ export class TableServer extends Server<Env> {
   }
 
   private async handleRematch(cs: ConnState): Promise<void> {
-    if (!this.isHost(cs) || this.state.phase !== "finished" || this.starting) return;
-    this.starting = true;
-    try {
-      const seed = `${this.name}:${crypto.randomUUID()}`;
-      this.state.seed = seed;
-      const ruleset = await this.generateRuleset(seed);
-      this.ruleset = ruleset;
-      dealRound(this.state, ruleset, Date.now());
-      this.state.chat = [];
-      await this.persist();
-      this.announce({ t: "system", text: GENERAL_LINES.onlyRule });
-      this.announce({ t: "system", text: GENERAL_LINES.matchBegins });
-      this.syncAll();
-    } finally {
-      this.starting = false;
-    }
+    if (!this.isHost(cs) || this.state.phase !== "finished") return;
+    await this.convene();
   }
 
   // -- outbound ------------------------------------------------------------

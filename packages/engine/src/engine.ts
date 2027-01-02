@@ -24,8 +24,6 @@ import { drawTo, seatOfPlayer, topCard } from "./state.js";
 
 export interface AdjudicationContext {
   now: number;
-  /** For semantic prohibition rules: ruleId -> "is this text forbidden?". */
-  aiVerdicts?: Record<string, boolean>;
 }
 
 export interface Emissions {
@@ -435,16 +433,35 @@ export function postChat(
   if (state.phase === "playing" && seatIndex >= 0 && !state.seats[seatIndex]?.finished) {
     for (const rule of ruleset.rules) {
       if (rule.kind !== "prohibition") continue;
-      const semantic = "semantic" in rule.forbid;
-      const forbidden = semantic
-        ? ctx.aiVerdicts?.[rule.id] === true
-        : tripsProhibition(message.text, rule);
-      if (forbidden) {
+      if (tripsProhibition(message.text, rule)) {
         addPenalty(state, seatIndex, rule.category, null, rule.penaltyCards, ctx, em);
       }
     }
   }
 
+  return em;
+}
+
+/**
+ * Penalize a line for the semantic prohibitions it was judged to break. Separate
+ * from postChat because judging can take seconds: a declaration in the same line
+ * has to count from the moment it is spoken.
+ */
+export function penalizeJudged(
+  state: GameState,
+  ruleset: SecretRuleset,
+  playerId: string,
+  brokenRuleIds: ReadonlySet<string>,
+  ctx: AdjudicationContext,
+): Emissions {
+  const em = emptyEmissions();
+  if (state.phase !== "playing" && state.phase !== "point-of-order") return em;
+  const seatIndex = seatOfPlayer(state, playerId);
+  if (seatIndex < 0 || state.seats[seatIndex]?.finished) return em;
+  for (const rule of ruleset.rules) {
+    if (rule.kind !== "prohibition" || !brokenRuleIds.has(rule.id)) continue;
+    addPenalty(state, seatIndex, rule.category, null, rule.penaltyCards, ctx, em);
+  }
   return em;
 }
 
