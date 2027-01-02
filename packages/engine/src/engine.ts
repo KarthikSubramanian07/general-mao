@@ -20,12 +20,10 @@ import type {
 } from "./ruleset.js";
 import { matchesSelector, matchesSpeech, tripsProhibition } from "./selectors.js";
 import type { GameState, PendingObligation } from "./state.js";
-import { drawTo, seatOfPlayer, topCard } from "./state.js";
+import { drawTo, MAX_LEDGER, seatOfPlayer, topCard } from "./state.js";
 
 export interface AdjudicationContext {
   now: number;
-  /** For semantic prohibition rules: ruleId -> "is this text forbidden?". */
-  aiVerdicts?: Record<string, boolean>;
 }
 
 export interface Emissions {
@@ -106,6 +104,7 @@ function addPenalty(
     penaltyCards,
   };
   state.ledger.push(entry);
+  if (state.ledger.length > MAX_LEDGER) state.ledger.splice(0, state.ledger.length - MAX_LEDGER);
   em.penalties.push(entry);
 }
 
@@ -207,6 +206,10 @@ export function playCard(
   const seat = state.seats[seatIndex];
   if (!seat) {
     em.reject = "You hold no seat.";
+    return em;
+  }
+  if (seat.finished) {
+    em.reject = "You have already gone out.";
     return em;
   }
   const handIdx = seat.hand.findIndex((c) => cardId(c) === playedCardId);
@@ -370,6 +373,10 @@ export function drawCard(
     em.reject = "You hold no seat.";
     return em;
   }
+  if (seat.finished) {
+    em.reject = "You have already gone out.";
+    return em;
+  }
 
   state.actionCounter += 1;
   closeWindows(state, ctx, em);
@@ -435,16 +442,35 @@ export function postChat(
   if (state.phase === "playing" && seatIndex >= 0 && !state.seats[seatIndex]?.finished) {
     for (const rule of ruleset.rules) {
       if (rule.kind !== "prohibition") continue;
-      const semantic = "semantic" in rule.forbid;
-      const forbidden = semantic
-        ? ctx.aiVerdicts?.[rule.id] === true
-        : tripsProhibition(message.text, rule);
-      if (forbidden) {
+      if (tripsProhibition(message.text, rule)) {
         addPenalty(state, seatIndex, rule.category, null, rule.penaltyCards, ctx, em);
       }
     }
   }
 
+  return em;
+}
+
+/**
+ * Penalize a line for the semantic prohibitions it was judged to break. Separate
+ * from postChat because judging can take seconds: a declaration in the same line
+ * has to count from the moment it is spoken.
+ */
+export function penalizeJudged(
+  state: GameState,
+  ruleset: SecretRuleset,
+  playerId: string,
+  brokenRuleIds: ReadonlySet<string>,
+  ctx: AdjudicationContext,
+): Emissions {
+  const em = emptyEmissions();
+  if (state.phase !== "playing" && state.phase !== "point-of-order") return em;
+  const seatIndex = seatOfPlayer(state, playerId);
+  if (seatIndex < 0 || state.seats[seatIndex]?.finished) return em;
+  for (const rule of ruleset.rules) {
+    if (rule.kind !== "prohibition" || !brokenRuleIds.has(rule.id)) continue;
+    addPenalty(state, seatIndex, rule.category, null, rule.penaltyCards, ctx, em);
+  }
   return em;
 }
 

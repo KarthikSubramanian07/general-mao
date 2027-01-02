@@ -11,6 +11,7 @@ import { cors } from "hono/cors";
 import { getServerByName, routePartykitRequest } from "partyserver";
 import { isValidCode, makeTableCode, normalizeCode } from "./codes.js";
 import type { Env } from "./env.js";
+import { refuseConnection } from "./refuse.js";
 
 export { TableServer } from "./table.js";
 
@@ -137,8 +138,23 @@ app.get("/", (c) =>
   }),
 );
 
+/**
+ * The only thing the public may send a table directly is a player's WebSocket.
+ * Everything else a table answers (/init, /info, reserved names) stays internal.
+ */
+async function openTable(request: Request, env: Env): Promise<Response | null> {
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return null;
+  const code = /^\/parties\/table\/([^/]+)$/.exec(new URL(request.url).pathname)?.[1];
+  if (!code) return null;
+  if (isValidCode(code)) return routePartykitRequest(request, env as never);
+  const { 0: client, 1: server } = new WebSocketPair();
+  server.accept();
+  refuseConnection(server);
+  return new Response(null, { status: 101, webSocket: client });
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return (await routePartykitRequest(request, env as never)) || app.fetch(request, env, ctx);
+    return (await openTable(request, env)) ?? app.fetch(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

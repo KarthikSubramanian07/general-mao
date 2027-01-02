@@ -70,6 +70,7 @@ export interface GameState {
   turnLimitSeconds: number;
 
   // bookkeeping
+  /** Also the number of penalties ever recorded, since `ledger` keeps only the latest. */
   ledgerSeq: number;
   verdictSeq: number;
   actionCounter: number;
@@ -81,6 +82,8 @@ export interface GameState {
 }
 
 export const MAX_CHAT = 200;
+/** Entries kept and sent. The whole ledger goes to every player on every action. */
+export const MAX_LEDGER = 100;
 
 export function createEmptyState(code: string, config: TableConfig, seed: string): GameState {
   return {

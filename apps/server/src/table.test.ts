@@ -1,10 +1,9 @@
 import { SELF } from "cloudflare:test";
 import { CURATED } from "@mao/ai";
 import { ALL_REASONS } from "@mao/engine";
-import { cardId, type PublicGameState, type ServerMessage } from "@mao/protocol";
+import { cardId, type PublicGameState } from "@mao/protocol";
 import { describe, expect, it } from "vitest";
-
-const BASE = "https://mao.test";
+import { BASE, connect, sleep, waitFor, welcomeToken } from "./test-client.js";
 
 /** Every full-sentence secret string the stub could possibly choose. */
 const SECRET_STRINGS = CURATED.flatMap((t) => [
@@ -12,74 +11,6 @@ const SECRET_STRINGS = CURATED.flatMap((t) => [
   (t.winRitual as { describe: string }).describe,
   t.summary,
 ]).filter((s) => s.trim().length > 0);
-
-interface Client {
-  ws: WebSocket;
-  messages: ServerMessage[];
-  raw: string[];
-  latestSnapshot(): Extract<ServerMessage, { t: "snapshot" }> | undefined;
-  send(msg: unknown): void;
-  close(): void;
-}
-
-async function connect(code: string, id: string, name: string, token = ""): Promise<Client> {
-  const q = new URLSearchParams({ id, name });
-  if (token) q.set("token", token);
-  const res = await SELF.fetch(`${BASE}/parties/table/${code}?${q}`, {
-    headers: { Upgrade: "websocket" },
-  });
-  const ws = res.webSocket;
-  if (!ws) throw new Error("no websocket in upgrade response");
-  ws.accept();
-  const messages: ServerMessage[] = [];
-  const raw: string[] = [];
-  ws.addEventListener("message", (e: MessageEvent) => {
-    const text = typeof e.data === "string" ? e.data : "";
-    raw.push(text);
-    try {
-      messages.push(JSON.parse(text) as ServerMessage);
-    } catch {
-      /* ignore */
-    }
-  });
-  return {
-    ws,
-    messages,
-    raw,
-    latestSnapshot() {
-      for (let i = messages.length - 1; i >= 0; i--) {
-        const m = messages[i];
-        if (m?.t === "snapshot") return m;
-      }
-      return undefined;
-    },
-    send(msg) {
-      ws.send(JSON.stringify(msg));
-    },
-    close() {
-      ws.close();
-    },
-  };
-}
-
-function welcomeToken(client: Client): string {
-  for (const m of client.messages) {
-    if (m.t === "welcome" && m.token) return m.token;
-  }
-  return "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function waitFor<T>(fn: () => T | undefined, timeoutMs = 4000): Promise<T> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const v = fn();
-    if (v !== undefined) return v;
-    await sleep(25);
-  }
-  throw new Error("waitFor timed out");
-}
 
 function baseLegal(state: PublicGameState, card: { rank: string; suit: string }): boolean {
   if (!state.topCard) return true;

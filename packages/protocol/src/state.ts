@@ -91,7 +91,9 @@ export interface PublicGameState {
   /** Accumulated forced-draw owed to the player who must next answer it. */
   pendingDraw: number;
   players: PublicPlayer[];
+  /** The latest entries only; `ledgerTotal` counts every one. */
   ledger: LedgerEntry[];
+  ledgerTotal: number;
   verdicts: Verdict[];
   winnerId: string | null;
   startedAt: number | null;

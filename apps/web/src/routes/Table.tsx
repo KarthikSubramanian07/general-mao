@@ -1,6 +1,6 @@
 import type { Card, Difficulty, PublicGameState, RulesetMode, SelfView, Suit } from "@mao/protocol";
 import { cardId, SUITS } from "@mao/protocol";
-import type { FormEvent, ReactNode, RefObject } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { CardBack, CardStack, PlayingCard } from "../components/Card.js";
@@ -11,6 +11,7 @@ import { SkipLink } from "../components/SkipLink.js";
 import { Toasts } from "../components/Toasts.js";
 import { getName, setName as persistName } from "../lib/identity.js";
 import { useTable } from "../lib/useTable.js";
+import { NotFound } from "./NotFound.js";
 
 const SUIT_GLYPH: Record<Suit, string> = { clubs: "♣", diamonds: "♦", hearts: "♥", spades: "♠" };
 const SUIT_NAME: Record<Suit, string> = {
@@ -36,7 +37,6 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
   const [nameDraft, setNameDraft] = useState("");
   const [needsName, setNeedsName] = useState(() => !getName());
   const prevIds = useRef<Set<string> | null>(null);
-  const nameDialogRef = useRef<HTMLDialogElement>(null);
   const railId = useId();
 
   // Mark newly-arrived cards so they play the deal/penalty slide. On first load
@@ -57,16 +57,6 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
     const timer = setTimeout(() => setFreshCards(new Set()), 440);
     return () => clearTimeout(timer);
   }, [handKey, paused]);
-
-  useEffect(() => {
-    const dialog = nameDialogRef.current;
-    if (!dialog) return;
-    if (needsName) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [needsName]);
 
   useEffect(() => {
     if (!railOpen) return;
@@ -115,6 +105,8 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
     setNeedsName(false);
   };
 
+  if (t.missing) return <NotFound />;
+
   if (!state || !you) {
     return (
       <>
@@ -134,7 +126,6 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
           </p>
         </main>
         <NameDialog
-          dialogRef={nameDialogRef}
           open={needsName}
           value={nameDraft}
           onChange={setNameDraft}
@@ -182,7 +173,7 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
             aria-expanded={railOpen}
             aria-controls={railId}
           >
-            Ledger ({state.ledger.length})
+            Ledger ({state.ledgerTotal})
           </button>
         </div>
       </header>
@@ -327,7 +318,7 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
         className={`table-rail ${railOpen ? "table-rail--open" : ""}`}
         aria-label="Ledger and chat"
       >
-        <Ledger entries={state.ledger} />
+        <Ledger entries={state.ledger} total={state.ledgerTotal} />
         <Chat
           feed={feed}
           disabled={spectate || !isSeated || paused}
@@ -337,7 +328,6 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
 
       <Toasts toasts={toasts} onDismiss={dismissToast} />
       <NameDialog
-        dialogRef={nameDialogRef}
         open={needsName}
         value={nameDraft}
         onChange={setNameDraft}
@@ -348,17 +338,30 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
 }
 
 function NameDialog({
-  dialogRef,
+  open,
   value,
   onChange,
   onSubmit,
 }: {
-  dialogRef: RefObject<HTMLDialogElement | null>;
   open: boolean;
   value: string;
   onChange: (v: string) => void;
   onSubmit: (e: FormEvent) => void;
 }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  // Lives here, not in Table: the loading screen and the room each mount their own
+  // dialog, and the second one has to open too.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
   return (
     <dialog
       ref={dialogRef}

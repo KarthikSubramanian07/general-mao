@@ -9,7 +9,7 @@
  * post-match reveal.
  */
 
-import { type AIProvider, createAIProvider, StubAIProvider } from "@mao/ai";
+import { type AIProvider, createAIProvider, type PaidCall, StubAIProvider } from "@mao/ai";
 import {
   createEmptyState,
   dealRound,
@@ -17,11 +17,15 @@ import {
   type Emissions,
   type GameState,
   GENERAL_LINES,
+  maxSeatsFor,
+  penalizeJudged,
   playCard,
   postChat,
+  type Seat,
   type SecretRuleset,
   toPublicState,
   toSelfView,
+  toSpectatorView,
   validateRuleset,
 } from "@mao/engine";
 import {
@@ -34,12 +38,17 @@ import {
 } from "@mao/protocol";
 import { type Connection, type ConnectionContext, Server } from "partyserver";
 import type { Env } from "./env.js";
+import { refuseConnection } from "./refuse.js";
+import { dailyLimit, type PaidCallCount, SPEND_COUNTER } from "./spend.js";
 
 interface ConnState {
   playerId: string;
   name: string;
+  /**
+   * False only once this connection has proved it holds the seat of `playerId`.
+   * Player ids are public, so matching the id alone is never proof.
+   */
   spectator: boolean;
-  lastChatAt: number;
 }
 
 interface TableMeta {
@@ -56,8 +65,11 @@ const DEFAULT_CONFIG: TableConfig = {
   maxPlayers: 6,
 };
 
-/** Minimum gap between chat messages that may trigger AI speech judgment. */
+/** Minimum gap between one player's chat lines, each of which may be judged at a cost. */
 const CHAT_COOLDOWN_MS = 800;
+
+/** How long a host may be gone (a reload, a dropped signal) before losing the role. */
+const HOST_GRACE_MS = 20_000;
 
 export class TableServer extends Server<Env> {
   static override options = { hibernate: true };
@@ -67,9 +79,14 @@ export class TableServer extends Server<Env> {
   private meta!: TableMeta;
   private ai!: AIProvider;
   private starting = false;
+  /** Keyed by player, so opening more tabs does not buy more lines. */
+  private lastChatAt = new Map<string, number>();
 
   override async onStart(): Promise<void> {
-    this.ai = createAIProvider(this.env);
+    this.ai = createAIProvider(this.env, (kind) => {
+      const counter = this.env.Table.get(this.env.Table.idFromName(SPEND_COUNTER));
+      return counter.takePaidCall(kind);
+    });
     const meta = await this.ctx.storage.get<TableMeta>("meta");
     this.meta = meta ?? { config: { ...DEFAULT_CONFIG }, inited: false, byoRules: null };
     const state = await this.ctx.storage.get<GameState>("state");
@@ -83,10 +100,22 @@ export class TableServer extends Server<Env> {
 
   // -- persistence ---------------------------------------------------------
 
-  private async persist(): Promise<void> {
-    await this.ctx.storage.put("state", this.state);
-    await this.ctx.storage.put("meta", this.meta);
-    if (this.ruleset) await this.ctx.storage.put("ruleset", this.ruleset);
+  /** Save the game. `also` adds the records that rarely change, when they did. */
+  private async persist(also: { meta?: TableMeta; ruleset?: SecretRuleset } = {}): Promise<void> {
+    await this.ctx.storage.put({ state: this.state, ...also });
+  }
+
+  // -- spend cap -----------------------------------------------------------
+
+  /** Called only on the SPEND_COUNTER object: claim one paid request for today. */
+  async takePaidCall(kind: PaidCall): Promise<boolean> {
+    const day = new Date().toISOString().slice(0, 10);
+    const stored = await this.ctx.storage.get<PaidCallCount>("paid-calls");
+    const count = stored?.day === day ? stored : { day, generation: 0, judgment: 0 };
+    if (count[kind] >= dailyLimit(this.env, kind)) return false;
+    count[kind] += 1;
+    await this.ctx.storage.put("paid-calls", count);
+    return true;
   }
 
   // -- HTTP (matchmaking init + share preview) -----------------------------
@@ -103,7 +132,7 @@ export class TableServer extends Server<Env> {
         this.meta.byoRules = body.byoRules ?? null;
         this.meta.inited = true;
         this.state.config = this.meta.config;
-        await this.persist();
+        await this.persist({ meta: this.meta });
       }
       return Response.json({ ok: true, code: this.name });
     }
@@ -115,7 +144,7 @@ export class TableServer extends Server<Env> {
         players: this.state.seats.length,
         mode: this.meta.config.mode,
         difficulty: this.meta.config.difficulty,
-        penalties: this.state.ledger.length,
+        penalties: this.state.ledgerSeq,
         inited: this.meta.inited,
       });
     }
@@ -125,6 +154,7 @@ export class TableServer extends Server<Env> {
   // -- connections ---------------------------------------------------------
 
   override async onConnect(conn: Connection, ctx: ConnectionContext): Promise<void> {
+    if (!this.meta.inited) return refuseConnection(conn);
     const url = new URL(ctx.request.url);
     let playerId = url.searchParams.get("id") ?? crypto.randomUUID();
     const offeredToken = url.searchParams.get("token") ?? "";
@@ -142,7 +172,6 @@ export class TableServer extends Server<Env> {
           playerId,
           name: seat.name,
           spectator: false,
-          lastChatAt: 0,
         } satisfies ConnState);
       } else {
         // Claim rejected: sit as a spectator under a fresh identity.
@@ -151,7 +180,6 @@ export class TableServer extends Server<Env> {
           playerId,
           name: rawName || "Spectator",
           spectator: true,
-          lastChatAt: 0,
         } satisfies ConnState);
       }
     } else if (
@@ -173,26 +201,45 @@ export class TableServer extends Server<Env> {
         place: null,
         secret,
       });
-      conn.setState({ playerId, name, spectator: false, lastChatAt: 0 } satisfies ConnState);
+      conn.setState({ playerId, name, spectator: false } satisfies ConnState);
     } else {
       conn.setState({
         playerId,
         name: rawName || "Spectator",
         spectator: true,
-        lastChatAt: 0,
       } satisfies ConnState);
     }
 
+    await this.watchForAbsentHost();
     await this.persist();
-    const seated = this.state.seats.find((s) => s.playerId === playerId);
+    const seated = this.seatOf(conn.state as ConnState);
     this.send(conn, {
       t: "welcome",
       youId: playerId,
       code: this.name,
       token: seated?.secret ?? null,
     });
-    this.syncOne(conn);
+    this.syncAll(conn);
+  }
+
+  /** The host stayed away: only a host can start, so someone present takes over. */
+  override async onAlarm(): Promise<void> {
+    const host = this.state.seats.find((s) => s.isHost);
+    const heir = this.state.seats.find((s) => s.connected);
+    if (!host || host.connected || !heir) return;
+    host.isHost = false;
+    heir.isHost = true;
+    await this.persist();
     this.syncAll();
+  }
+
+  /** Someone sat down or came back. Covers a host who left when nobody could take over. */
+  private async watchForAbsentHost(): Promise<void> {
+    const host = this.state.seats.find((s) => s.isHost);
+    if (!host || host.connected) return;
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + HOST_GRACE_MS);
+    }
   }
 
   override async onMessage(conn: Connection, message: string | ArrayBuffer): Promise<void> {
@@ -210,13 +257,14 @@ export class TableServer extends Server<Env> {
   override async onClose(conn: Connection): Promise<void> {
     const cs = conn.state as ConnState | undefined;
     if (!cs) return;
-    const seat = this.state.seats.find((s) => s.playerId === cs.playerId);
+    const seat = this.seatOf(cs);
     if (seat) {
       // Keep the seat and the hand so the player can rejoin intact.
-      const stillHere = Array.from(this.getConnections()).some(
-        (c) => c !== conn && (c.state as ConnState | undefined)?.playerId === cs.playerId,
-      );
+      const stillHere = this.seatConnections(cs.playerId).some((c) => c !== conn);
       if (!stillHere) seat.connected = false;
+      if (seat.isHost && !seat.connected) {
+        await this.ctx.storage.setAlarm(Date.now() + HOST_GRACE_MS);
+      }
     }
     await this.persist();
     this.syncAll();
@@ -229,7 +277,7 @@ export class TableServer extends Server<Env> {
       case "ping":
         return;
       case "set-name":
-        return this.handleSetName(cs, msg.name);
+        return this.handleSetName(conn, cs, msg.name);
       case "sit":
         return this.handleSit(conn, cs);
       case "stand":
@@ -257,14 +305,26 @@ export class TableServer extends Server<Env> {
     }
   }
 
-  private isHost(cs: ConnState): boolean {
-    const seat = this.state.seats.find((s) => s.playerId === cs.playerId);
-    return !!seat?.isHost;
+  /** The seat this connection may act for, or undefined for a spectator. */
+  private seatOf(cs: ConnState): Seat | undefined {
+    if (cs.spectator) return undefined;
+    return this.state.seats.find((s) => s.playerId === cs.playerId);
   }
 
-  private async handleSetName(cs: ConnState, name: string): Promise<void> {
-    cs.name = name;
-    const seat = this.state.seats.find((s) => s.playerId === cs.playerId);
+  private seatConnections(playerId: string): Connection[] {
+    return Array.from(this.getConnections()).filter((c) => {
+      const cs = c.state as ConnState | undefined;
+      return !!cs && !cs.spectator && cs.playerId === playerId;
+    });
+  }
+
+  private isHost(cs: ConnState): boolean {
+    return !!this.seatOf(cs)?.isHost;
+  }
+
+  private async handleSetName(conn: Connection, cs: ConnState, name: string): Promise<void> {
+    conn.setState({ ...cs, name });
+    const seat = this.seatOf(cs);
     if (seat) seat.name = name;
     await this.persist();
     this.syncAll();
@@ -287,62 +347,82 @@ export class TableServer extends Server<Env> {
       place: null,
       secret,
     });
-    cs.spectator = false;
-    conn.setState({ ...cs });
+    conn.setState({ ...cs, spectator: false });
     this.send(conn, {
       t: "welcome",
       youId: cs.playerId,
       code: this.name,
       token: secret,
     });
+    await this.watchForAbsentHost();
     await this.persist();
     this.syncAll();
   }
 
   private async handleStand(cs: ConnState): Promise<void> {
     if (this.state.phase !== "lobby") return;
-    const idx = this.state.seats.findIndex((s) => s.playerId === cs.playerId);
-    if (idx < 0) return;
-    const wasHost = this.state.seats[idx]?.isHost;
-    this.state.seats.splice(idx, 1);
-    if (wasHost && this.state.seats[0]) this.state.seats[0].isHost = true;
-    cs.spectator = true;
+    const seat = this.seatOf(cs);
+    if (!seat) return;
+    this.state.seats.splice(this.state.seats.indexOf(seat), 1);
+    if (seat.isHost) {
+      const heir = this.state.seats.find((s) => s.connected) ?? this.state.seats[0];
+      if (heir) heir.isHost = true;
+    }
+    // Every tab of this player loses the claim, or one left open would see the
+    // hand of whoever sits down under the same id next.
+    for (const c of this.seatConnections(cs.playerId)) {
+      c.setState({ ...(c.state as ConnState), spectator: true });
+    }
     await this.persist();
     this.syncAll();
   }
 
   private async handleConfig(cs: ConnState, config: Partial<TableConfig>): Promise<void> {
-    if (!this.isHost(cs) || this.state.phase !== "lobby") return;
+    if (!this.isHost(cs) || this.state.phase !== "lobby" || this.starting) return;
     this.meta.config = sanitizeConfig(config, this.meta.config);
     this.state.config = this.meta.config;
-    await this.persist();
+    await this.persist({ meta: this.meta });
     this.syncAll();
   }
 
   private async handleStart(cs: ConnState): Promise<void> {
-    if (!this.isHost(cs) || this.state.phase !== "lobby" || this.starting) return;
-    if (this.state.seats.length < 2) {
-      this.announce({
-        t: "toast",
-        level: "warn",
-        text: "The General requires at least two players.",
-      });
-      return;
-    }
+    if (!this.isHost(cs) || this.state.phase !== "lobby") return;
+    await this.convene();
+  }
+
+  /**
+   * Draw up rules and deal. Drafting can take a while and the table keeps
+   * answering other messages meanwhile, so the seats are checked again after it.
+   */
+  private async convene(): Promise<void> {
+    if (this.starting || !this.enoughPlayers()) return;
     this.starting = true;
     try {
       const seed = `${this.name}:${crypto.randomUUID()}`;
-      this.state.seed = seed;
       const ruleset = await this.generateRuleset(seed);
+      if (!this.enoughPlayers()) return;
+      const rematch = this.state.phase === "finished";
+      this.state.seed = seed;
       this.ruleset = ruleset;
       dealRound(this.state, ruleset, Date.now());
-      await this.persist();
+      if (rematch) this.state.chat = [];
+      await this.persist({ ruleset });
       this.announce({ t: "system", text: GENERAL_LINES.onlyRule });
       this.announce({ t: "system", text: GENERAL_LINES.matchBegins });
       this.syncAll();
     } finally {
       this.starting = false;
     }
+  }
+
+  private enoughPlayers(): boolean {
+    if (this.state.seats.length >= 2) return true;
+    this.announce({
+      t: "toast",
+      level: "warn",
+      text: "The General requires at least two players.",
+    });
+    return false;
   }
 
   private async generateRuleset(seed: string): Promise<SecretRuleset> {
@@ -355,8 +435,10 @@ export class TableServer extends Server<Env> {
       playerCount: this.state.seats.length,
     };
     const ruleset = await this.ai.generateRuleset(req);
-    // Defense in depth: never seat an inconsistent General.
-    if (!validateRuleset(ruleset).ok) {
+    // Defense in depth: never seat an inconsistent General, or one who deals more
+    // cards than the deck holds for everyone seated by now.
+    const dealable = this.state.seats.length <= maxSeatsFor(ruleset.base.handSize);
+    if (!dealable || !validateRuleset(ruleset).ok) {
       return new StubAIProvider().generateRuleset(req);
     }
     return ruleset;
@@ -389,12 +471,12 @@ export class TableServer extends Server<Env> {
 
   private async handleChat(cs: ConnState, text: string): Promise<void> {
     // Spectators must not speak (or trigger billable speech judgment).
-    const seat = this.state.seats.find((s) => s.playerId === cs.playerId);
-    if (!seat || cs.spectator) return;
+    const seat = this.seatOf(cs);
+    if (!seat) return;
 
     const now = Date.now();
-    if (now - cs.lastChatAt < CHAT_COOLDOWN_MS) return;
-    cs.lastChatAt = now;
+    if (now - (this.lastChatAt.get(cs.playerId) ?? 0) < CHAT_COOLDOWN_MS) return;
+    this.lastChatAt.set(cs.playerId, now);
 
     const message: ChatMessage = {
       id: crypto.randomUUID(),
@@ -408,28 +490,29 @@ export class TableServer extends Server<Env> {
     if (this.state.chat.length > 200) this.state.chat.shift();
     this.announce({ t: "chat", message });
 
-    if (this.ruleset && this.state.phase === "playing") {
-      const aiVerdicts = await this.judgeSemantic(text);
-      const em = postChat(this.state, this.ruleset, message, { now, aiVerdicts });
-      this.emit(em);
+    const ruleset = this.state.phase === "playing" ? this.ruleset : null;
+    if (ruleset) this.emit(postChat(this.state, ruleset, message, { now }));
+    await this.persist();
+    this.syncAll();
+    if (ruleset && !seat.finished) await this.judgeLine(ruleset, cs.playerId, text);
+  }
+
+  /** Apply the speech rules that need judgment, unless the match ended meanwhile. */
+  private async judgeLine(ruleset: SecretRuleset, playerId: string, text: string): Promise<void> {
+    const broken = new Set<string>();
+    for (const rule of ruleset.rules) {
+      if (rule.kind === "prohibition" && "semantic" in rule.forbid) {
+        if (await this.ai.judgeSpeech(text, rule.forbid.semantic)) broken.add(rule.id);
+      }
     }
+    if (broken.size === 0 || this.ruleset !== ruleset) return;
+    this.emit(penalizeJudged(this.state, ruleset, playerId, broken, { now: Date.now() }));
     await this.persist();
     this.syncAll();
   }
 
-  private async judgeSemantic(text: string): Promise<Record<string, boolean>> {
-    const verdicts: Record<string, boolean> = {};
-    if (!this.ruleset) return verdicts;
-    for (const rule of this.ruleset.rules) {
-      if (rule.kind === "prohibition" && "semantic" in rule.forbid) {
-        verdicts[rule.id] = await this.ai.judgeSpeech(text, rule.forbid.semantic);
-      }
-    }
-    return verdicts;
-  }
-
   private async handlePointOfOrder(cs: ConnState, engage: boolean): Promise<void> {
-    if (!this.state.seats.some((s) => s.playerId === cs.playerId)) return;
+    if (!this.seatOf(cs)) return;
     if (engage && this.state.phase === "playing") this.state.phase = "point-of-order";
     else if (!engage && this.state.phase === "point-of-order") this.state.phase = "playing";
     else return;
@@ -438,22 +521,8 @@ export class TableServer extends Server<Env> {
   }
 
   private async handleRematch(cs: ConnState): Promise<void> {
-    if (!this.isHost(cs) || this.state.phase !== "finished" || this.starting) return;
-    this.starting = true;
-    try {
-      const seed = `${this.name}:${crypto.randomUUID()}`;
-      this.state.seed = seed;
-      const ruleset = await this.generateRuleset(seed);
-      this.ruleset = ruleset;
-      dealRound(this.state, ruleset, Date.now());
-      this.state.chat = [];
-      await this.persist();
-      this.announce({ t: "system", text: GENERAL_LINES.onlyRule });
-      this.announce({ t: "system", text: GENERAL_LINES.matchBegins });
-      this.syncAll();
-    } finally {
-      this.starting = false;
-    }
+    if (!this.isHost(cs) || this.state.phase !== "finished") return;
+    await this.convene();
   }
 
   // -- outbound ------------------------------------------------------------
@@ -476,17 +545,19 @@ export class TableServer extends Server<Env> {
     for (const line of em.system) this.announce({ t: "system", text: line });
   }
 
-  private syncAll(): void {
-    for (const conn of Array.from(this.getConnections())) this.syncOne(conn);
+  /** Send everyone the state, and the chat so far to `newcomer`. */
+  private syncAll(newcomer?: Connection): void {
+    for (const conn of Array.from(this.getConnections()))
+      this.syncOne(conn, conn.id === newcomer?.id);
   }
 
-  private syncOne(conn: Connection): void {
+  private syncOne(conn: Connection, withChat: boolean): void {
     const cs = conn.state as ConnState | undefined;
     if (!cs) return;
     const now = Date.now();
     const publicState = toPublicState(this.state, now, this.reveal());
-    const you = toSelfView(this.state, cs.playerId);
-    const chat = this.state.chat.slice(-60);
+    const you = cs.spectator ? toSpectatorView(cs.playerId) : toSelfView(this.state, cs.playerId);
+    const chat = withChat ? this.state.chat.slice(-60) : [];
     this.send(conn, { t: "snapshot", state: publicState, you, chat });
   }
 

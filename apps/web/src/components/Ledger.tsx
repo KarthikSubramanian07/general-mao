@@ -1,16 +1,26 @@
 import type { LedgerEntry } from "@mao/protocol";
 import { cardLabel } from "@mao/protocol";
+import { useEffect, useRef } from "react";
 
-export function Ledger({ entries }: { entries: LedgerEntry[] }) {
+export function Ledger({ entries, total }: { entries: LedgerEntry[]; total: number }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on new entries
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [total]);
+
   return (
     <section className="ledger" aria-label="The General's ledger">
       <header className="ledger__head">
         <h2 className="ledger__title">The Ledger</h2>
         <span className="ledger__count">
-          {entries.length} {entries.length === 1 ? "entry" : "entries"}
+          {total} {total === 1 ? "entry" : "entries"}
+          {total > entries.length && `, latest ${entries.length}`}
         </span>
       </header>
-      <div className="ledger__scroll">
+      <div className="ledger__scroll" ref={scrollRef}>
         {entries.length === 0 ? (
           <p className="ledger__empty">
             The record is clean.

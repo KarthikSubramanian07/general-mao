@@ -12,6 +12,15 @@ export interface RulesetRequest {
   playerCount: number;
 }
 
+/** One billable request: drafting a ruleset, or judging one line of chat. */
+export type PaidCall = "generation" | "judgment";
+
+/**
+ * Asked before every billable request. Anything but `true`, including a failure
+ * to answer, means the request is not made and the stub takes over.
+ */
+export type AllowPaidCall = (kind: PaidCall) => Promise<boolean>;
+
 /**
  * The single paid dependency in the whole product lives behind this interface.
  * With the stub, the entire game runs at $0 and every test is hermetic.
