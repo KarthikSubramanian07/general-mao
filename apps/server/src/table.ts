@@ -68,6 +68,9 @@ const DEFAULT_CONFIG: TableConfig = {
 /** Minimum gap between one player's chat lines, each of which may be judged at a cost. */
 const CHAT_COOLDOWN_MS = 800;
 
+/** How long a host may be gone (a reload, a dropped signal) before losing the role. */
+const HOST_GRACE_MS = 20_000;
+
 export class TableServer extends Server<Env> {
   static override options = { hibernate: true };
 
@@ -208,6 +211,7 @@ export class TableServer extends Server<Env> {
       } satisfies ConnState);
     }
 
+    await this.watchForAbsentHost();
     await this.persist();
     const seated = this.seatOf(conn.state as ConnState);
     this.send(conn, {
@@ -218,6 +222,26 @@ export class TableServer extends Server<Env> {
     });
     this.syncOne(conn);
     this.syncAll();
+  }
+
+  /** The host stayed away: only a host can start, so someone present takes over. */
+  override async onAlarm(): Promise<void> {
+    const host = this.state.seats.find((s) => s.isHost);
+    const heir = this.state.seats.find((s) => s.connected);
+    if (!host || host.connected || !heir) return;
+    host.isHost = false;
+    heir.isHost = true;
+    await this.persist();
+    this.syncAll();
+  }
+
+  /** Someone sat down or came back. Covers a host who left when nobody could take over. */
+  private async watchForAbsentHost(): Promise<void> {
+    const host = this.state.seats.find((s) => s.isHost);
+    if (!host || host.connected) return;
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + HOST_GRACE_MS);
+    }
   }
 
   override async onMessage(conn: Connection, message: string | ArrayBuffer): Promise<void> {
@@ -240,6 +264,9 @@ export class TableServer extends Server<Env> {
       // Keep the seat and the hand so the player can rejoin intact.
       const stillHere = this.seatConnections(cs.playerId).some((c) => c !== conn);
       if (!stillHere) seat.connected = false;
+      if (seat.isHost && !seat.connected) {
+        await this.ctx.storage.setAlarm(Date.now() + HOST_GRACE_MS);
+      }
     }
     await this.persist();
     this.syncAll();
@@ -329,6 +356,7 @@ export class TableServer extends Server<Env> {
       code: this.name,
       token: secret,
     });
+    await this.watchForAbsentHost();
     await this.persist();
     this.syncAll();
   }
@@ -338,7 +366,10 @@ export class TableServer extends Server<Env> {
     const seat = this.seatOf(cs);
     if (!seat) return;
     this.state.seats.splice(this.state.seats.indexOf(seat), 1);
-    if (seat.isHost && this.state.seats[0]) this.state.seats[0].isHost = true;
+    if (seat.isHost) {
+      const heir = this.state.seats.find((s) => s.connected) ?? this.state.seats[0];
+      if (heir) heir.isHost = true;
+    }
     // Every tab of this player loses the claim, or one left open would see the
     // hand of whoever sits down under the same id next.
     for (const c of this.seatConnections(cs.playerId)) {
