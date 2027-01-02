@@ -6,10 +6,10 @@ import type {
   SelfView,
   ServerMessage,
 } from "@mao/protocol";
-import { PartySocket } from "partysocket";
+import type { PartySocket } from "partysocket";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { WS_HOST } from "./config.js";
-import { getName, getPlayerId, getTableToken, setTableToken } from "./identity.js";
+import { setTableToken } from "./identity.js";
+import { openTableSocket } from "./table-socket.js";
 
 export interface FeedItem {
   id: string;
@@ -53,17 +53,7 @@ export function useTable(code: string, spectate: boolean) {
 
   useEffect(() => {
     seen.current = new Set();
-    const socket = new PartySocket({
-      host: WS_HOST,
-      party: "table",
-      room: code,
-      query: {
-        id: getPlayerId(),
-        name: getName(),
-        token: getTableToken(code),
-        spectate: spectate ? "1" : "0",
-      },
-    });
+    const socket = openTableSocket(code, spectate);
     socketRef.current = socket;
 
     const pushToast = (level: Toast["level"], text: string) => {
