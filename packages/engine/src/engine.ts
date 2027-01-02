@@ -207,6 +207,10 @@ export function playCard(
     em.reject = "You hold no seat.";
     return em;
   }
+  if (seat.finished) {
+    em.reject = "You have already gone out.";
+    return em;
+  }
   const handIdx = seat.hand.findIndex((c) => cardId(c) === playedCardId);
   if (handIdx < 0) {
     em.reject = "You do not hold that card.";
@@ -366,6 +370,10 @@ export function drawCard(
   const seat = state.seats[seatIndex];
   if (!seat) {
     em.reject = "You hold no seat.";
+    return em;
+  }
+  if (seat.finished) {
+    em.reject = "You have already gone out.";
     return em;
   }
 

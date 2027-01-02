@@ -228,6 +228,26 @@ describe("win ritual", () => {
   });
 });
 
+describe("a player who has gone out", () => {
+  it("can no longer draw or play, and leaves everyone else's turn alone", () => {
+    const state = board(
+      ["A", "B", "C"],
+      [[C("9", "hearts")], [C("2", "diamonds")], [C("4", "clubs")]],
+      C("9", "clubs"),
+      "clubs",
+    );
+    const out = state.seats[2];
+    if (out) out.finished = true;
+    const before = JSON.parse(JSON.stringify(state));
+
+    expect(drawCard(state, rs, "p2", ctx()).reject).toBeDefined();
+    expect(playCard(state, rs, "p2", cardId(C("4", "clubs")), undefined, ctx()).reject).toBe(
+      "You have already gone out.",
+    );
+    expect(state).toEqual(before);
+  });
+});
+
 describe("determinism", () => {
   it("produces bit-for-bit identical matches from the same seed", () => {
     const a = simulateMatch("match-alpha", ["A", "B", "C"], sampleRuleset());
