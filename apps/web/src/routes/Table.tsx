@@ -185,7 +185,7 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
             aria-expanded={railOpen}
             aria-controls={railId}
           >
-            Ledger ({state.ledger.length})
+            Ledger ({state.ledgerTotal})
           </button>
         </div>
       </header>
@@ -330,7 +330,7 @@ export function Table({ spectate = false }: { spectate?: boolean }) {
         className={`table-rail ${railOpen ? "table-rail--open" : ""}`}
         aria-label="Ledger and chat"
       >
-        <Ledger entries={state.ledger} />
+        <Ledger entries={state.ledger} total={state.ledgerTotal} />
         <Chat
           feed={feed}
           disabled={spectate || !isSeated || paused}

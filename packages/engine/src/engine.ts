@@ -20,7 +20,7 @@ import type {
 } from "./ruleset.js";
 import { matchesSelector, matchesSpeech, tripsProhibition } from "./selectors.js";
 import type { GameState, PendingObligation } from "./state.js";
-import { drawTo, seatOfPlayer, topCard } from "./state.js";
+import { drawTo, MAX_LEDGER, seatOfPlayer, topCard } from "./state.js";
 
 export interface AdjudicationContext {
   now: number;
@@ -104,6 +104,7 @@ function addPenalty(
     penaltyCards,
   };
   state.ledger.push(entry);
+  if (state.ledger.length > MAX_LEDGER) state.ledger.splice(0, state.ledger.length - MAX_LEDGER);
   em.penalties.push(entry);
 }
 

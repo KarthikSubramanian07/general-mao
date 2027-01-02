@@ -1,13 +1,14 @@
 import type { LedgerEntry } from "@mao/protocol";
 import { cardLabel } from "@mao/protocol";
 
-export function Ledger({ entries }: { entries: LedgerEntry[] }) {
+export function Ledger({ entries, total }: { entries: LedgerEntry[]; total: number }) {
   return (
     <section className="ledger" aria-label="The General's ledger">
       <header className="ledger__head">
         <h2 className="ledger__title">The Ledger</h2>
         <span className="ledger__count">
-          {entries.length} {entries.length === 1 ? "entry" : "entries"}
+          {total} {total === 1 ? "entry" : "entries"}
+          {total > entries.length && `, latest ${entries.length}`}
         </span>
       </header>
       <div className="ledger__scroll">

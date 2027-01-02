@@ -3,7 +3,8 @@ import { cardId } from "@mao/protocol";
 import { describe, expect, it } from "vitest";
 import { drawCard, playCard, postChat } from "./engine.js";
 import { replayMatch, sampleRuleset, setupGame, simulateMatch } from "./fixtures.js";
-import type { GameState } from "./state.js";
+import { toPublicState } from "./sanitize.js";
+import { type GameState, MAX_LEDGER } from "./state.js";
 
 const C = (rank: Card["rank"], suit: Suit): Card => ({ rank, suit });
 const ctx = (n = 1000) => ({ now: n });
@@ -225,6 +226,18 @@ describe("win ritual", () => {
     expect(state.seats[0]?.finished).toBe(false);
     expect(state.seats[0]?.hand.length).toBeGreaterThan(0);
     expect(state.winnerId).toBeNull();
+  });
+});
+
+describe("the ledger", () => {
+  it("keeps the latest entries and counts them all", () => {
+    const state = setupGame("ledger", ["A", "B"], rs);
+    for (let i = 0; i < MAX_LEDGER + 5; i++) drawCard(state, rs, "p1", ctx());
+
+    const view = toPublicState(state, 0);
+    expect(view.ledger).toHaveLength(MAX_LEDGER);
+    expect(view.ledger.at(-1)?.seq).toBe(MAX_LEDGER + 5);
+    expect(view.ledgerTotal).toBe(MAX_LEDGER + 5);
   });
 });
 

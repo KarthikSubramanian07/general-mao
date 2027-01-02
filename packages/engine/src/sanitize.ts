@@ -45,6 +45,7 @@ export function toPublicState(
     pendingDraw: state.pendingDraw,
     players: state.seats.map(toPublicPlayer),
     ledger: state.ledger,
+    ledgerTotal: state.ledgerSeq,
     verdicts: state.verdicts,
     winnerId: state.winnerId,
     startedAt: state.startedAt,

@@ -84,6 +84,7 @@ export interface SelfView {
 
 export type ServerMessage =
   | { t: "welcome"; youId: string; code: string; token: string | null }
+  /** `chat` is the backlog, sent on connecting. Later lines arrive as "chat" messages. */
   | { t: "snapshot"; state: PublicGameState; you: SelfView; chat: ChatMessage[] }
   | { t: "penalty"; entry: LedgerEntry }
   | { t: "verdict"; verdict: Verdict }

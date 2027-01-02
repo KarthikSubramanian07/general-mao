@@ -100,10 +100,9 @@ export class TableServer extends Server<Env> {
 
   // -- persistence ---------------------------------------------------------
 
-  private async persist(): Promise<void> {
-    await this.ctx.storage.put("state", this.state);
-    await this.ctx.storage.put("meta", this.meta);
-    if (this.ruleset) await this.ctx.storage.put("ruleset", this.ruleset);
+  /** Save the game. `also` adds the records that rarely change, when they did. */
+  private async persist(also: { meta?: TableMeta; ruleset?: SecretRuleset } = {}): Promise<void> {
+    await this.ctx.storage.put({ state: this.state, ...also });
   }
 
   // -- spend cap -----------------------------------------------------------
@@ -133,7 +132,7 @@ export class TableServer extends Server<Env> {
         this.meta.byoRules = body.byoRules ?? null;
         this.meta.inited = true;
         this.state.config = this.meta.config;
-        await this.persist();
+        await this.persist({ meta: this.meta });
       }
       return Response.json({ ok: true, code: this.name });
     }
@@ -145,7 +144,7 @@ export class TableServer extends Server<Env> {
         players: this.state.seats.length,
         mode: this.meta.config.mode,
         difficulty: this.meta.config.difficulty,
-        penalties: this.state.ledger.length,
+        penalties: this.state.ledgerSeq,
         inited: this.meta.inited,
       });
     }
@@ -220,8 +219,7 @@ export class TableServer extends Server<Env> {
       code: this.name,
       token: seated?.secret ?? null,
     });
-    this.syncOne(conn);
-    this.syncAll();
+    this.syncAll(conn);
   }
 
   /** The host stayed away: only a host can start, so someone present takes over. */
@@ -383,7 +381,7 @@ export class TableServer extends Server<Env> {
     if (!this.isHost(cs) || this.state.phase !== "lobby" || this.starting) return;
     this.meta.config = sanitizeConfig(config, this.meta.config);
     this.state.config = this.meta.config;
-    await this.persist();
+    await this.persist({ meta: this.meta });
     this.syncAll();
   }
 
@@ -408,7 +406,7 @@ export class TableServer extends Server<Env> {
       this.ruleset = ruleset;
       dealRound(this.state, ruleset, Date.now());
       if (rematch) this.state.chat = [];
-      await this.persist();
+      await this.persist({ ruleset });
       this.announce({ t: "system", text: GENERAL_LINES.onlyRule });
       this.announce({ t: "system", text: GENERAL_LINES.matchBegins });
       this.syncAll();
@@ -547,17 +545,19 @@ export class TableServer extends Server<Env> {
     for (const line of em.system) this.announce({ t: "system", text: line });
   }
 
-  private syncAll(): void {
-    for (const conn of Array.from(this.getConnections())) this.syncOne(conn);
+  /** Send everyone the state, and the chat so far to `newcomer`. */
+  private syncAll(newcomer?: Connection): void {
+    for (const conn of Array.from(this.getConnections()))
+      this.syncOne(conn, conn.id === newcomer?.id);
   }
 
-  private syncOne(conn: Connection): void {
+  private syncOne(conn: Connection, withChat: boolean): void {
     const cs = conn.state as ConnState | undefined;
     if (!cs) return;
     const now = Date.now();
     const publicState = toPublicState(this.state, now, this.reveal());
     const you = cs.spectator ? toSpectatorView(cs.playerId) : toSelfView(this.state, cs.playerId);
-    const chat = this.state.chat.slice(-60);
+    const chat = withChat ? this.state.chat.slice(-60) : [];
     this.send(conn, { t: "snapshot", state: publicState, you, chat });
   }
 
