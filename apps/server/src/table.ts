@@ -9,7 +9,7 @@
  * post-match reveal.
  */
 
-import { type AIProvider, createAIProvider, StubAIProvider } from "@mao/ai";
+import { type AIProvider, createAIProvider, type PaidCall, StubAIProvider } from "@mao/ai";
 import {
   createEmptyState,
   dealRound,
@@ -37,6 +37,7 @@ import {
 import { type Connection, type ConnectionContext, Server } from "partyserver";
 import type { Env } from "./env.js";
 import { refuseConnection } from "./refuse.js";
+import { dailyLimit, type PaidCallCount, SPEND_COUNTER } from "./spend.js";
 
 interface ConnState {
   playerId: string;
@@ -46,7 +47,6 @@ interface ConnState {
    * Player ids are public, so matching the id alone is never proof.
    */
   spectator: boolean;
-  lastChatAt: number;
 }
 
 interface TableMeta {
@@ -63,7 +63,7 @@ const DEFAULT_CONFIG: TableConfig = {
   maxPlayers: 6,
 };
 
-/** Minimum gap between chat messages that may trigger AI speech judgment. */
+/** Minimum gap between one player's chat lines, each of which may be judged at a cost. */
 const CHAT_COOLDOWN_MS = 800;
 
 export class TableServer extends Server<Env> {
@@ -74,9 +74,14 @@ export class TableServer extends Server<Env> {
   private meta!: TableMeta;
   private ai!: AIProvider;
   private starting = false;
+  /** Keyed by player, so opening more tabs does not buy more lines. */
+  private lastChatAt = new Map<string, number>();
 
   override async onStart(): Promise<void> {
-    this.ai = createAIProvider(this.env);
+    this.ai = createAIProvider(this.env, (kind) => {
+      const counter = this.env.Table.get(this.env.Table.idFromName(SPEND_COUNTER));
+      return counter.takePaidCall(kind);
+    });
     const meta = await this.ctx.storage.get<TableMeta>("meta");
     this.meta = meta ?? { config: { ...DEFAULT_CONFIG }, inited: false, byoRules: null };
     const state = await this.ctx.storage.get<GameState>("state");
@@ -94,6 +99,19 @@ export class TableServer extends Server<Env> {
     await this.ctx.storage.put("state", this.state);
     await this.ctx.storage.put("meta", this.meta);
     if (this.ruleset) await this.ctx.storage.put("ruleset", this.ruleset);
+  }
+
+  // -- spend cap -----------------------------------------------------------
+
+  /** Called only on the SPEND_COUNTER object: claim one paid request for today. */
+  async takePaidCall(kind: PaidCall): Promise<boolean> {
+    const day = new Date().toISOString().slice(0, 10);
+    const stored = await this.ctx.storage.get<PaidCallCount>("paid-calls");
+    const count = stored?.day === day ? stored : { day, generation: 0, judgment: 0 };
+    if (count[kind] >= dailyLimit(this.env, kind)) return false;
+    count[kind] += 1;
+    await this.ctx.storage.put("paid-calls", count);
+    return true;
   }
 
   // -- HTTP (matchmaking init + share preview) -----------------------------
@@ -150,7 +168,6 @@ export class TableServer extends Server<Env> {
           playerId,
           name: seat.name,
           spectator: false,
-          lastChatAt: 0,
         } satisfies ConnState);
       } else {
         // Claim rejected: sit as a spectator under a fresh identity.
@@ -159,7 +176,6 @@ export class TableServer extends Server<Env> {
           playerId,
           name: rawName || "Spectator",
           spectator: true,
-          lastChatAt: 0,
         } satisfies ConnState);
       }
     } else if (
@@ -181,13 +197,12 @@ export class TableServer extends Server<Env> {
         place: null,
         secret,
       });
-      conn.setState({ playerId, name, spectator: false, lastChatAt: 0 } satisfies ConnState);
+      conn.setState({ playerId, name, spectator: false } satisfies ConnState);
     } else {
       conn.setState({
         playerId,
         name: rawName || "Spectator",
         spectator: true,
-        lastChatAt: 0,
       } satisfies ConnState);
     }
 
@@ -413,8 +428,8 @@ export class TableServer extends Server<Env> {
     if (!seat) return;
 
     const now = Date.now();
-    if (now - cs.lastChatAt < CHAT_COOLDOWN_MS) return;
-    cs.lastChatAt = now;
+    if (now - (this.lastChatAt.get(cs.playerId) ?? 0) < CHAT_COOLDOWN_MS) return;
+    this.lastChatAt.set(cs.playerId, now);
 
     const message: ChatMessage = {
       id: crypto.randomUUID(),

@@ -28,6 +28,7 @@ You must be logged into Cloudflare once: `npx wrangler login`.
    ```bash
    cd apps/server && npx wrangler secret put ANTHROPIC_API_KEY
    ```
+   Paid requests are capped per day across all tables (10 rulesets, 300 chat judgments). To change that, add `GENMAO_DAILY_GENERATIONS` and `GENMAO_DAILY_JUDGMENTS` to `vars` in `apps/server/wrangler.jsonc`. Set a spend limit in the Anthropic console as well.
 3. **Deploy the API** and note the Worker URL it prints
    ```bash
    npm run deploy --workspace=@mao/server

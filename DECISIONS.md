@@ -78,12 +78,20 @@ The single paid dependency sits behind the `AIProvider` interface:
   consistency validator before a match; anything that fails, errors, or times out
   falls back to the stub, so the game is never broken by a bad generation or an
   outage. Default model `claude-opus-4-8` (operator-overridable). Cost is per match
-  start and per flagged chat line only; themed rulesets are served from the curated
+  start, and per chat line when the secret ruleset has a speech rule only judgment can
+  settle; themed rulesets are served from the curated
   library and cached in KV, so popular themes cost nothing to re-serve.
 
 Honest per-unit cost: one ruleset generation is a single Messages API call (roughly a
-few thousand output tokens); a flagged chat judgment is a tiny call. Both are rare by
-design. See Anthropic pricing for the chosen model.
+few thousand output tokens), or up to three when a reply has to be redone; a chat
+judgment is a tiny call. See Anthropic pricing for the chosen model.
+
+Daily caps bound the total across all tables: 10 generation requests and 300 chat
+judgments per UTC day by default, set with `GENMAO_DAILY_GENERATIONS` and
+`GENMAO_DAILY_JUDGMENTS` (0 turns that kind off; an unreadable value counts as 0).
+Every request is claimed from one counter before it is sent, including retries, and
+counts even if it fails. Past the cap, or if the counter cannot be reached, the stub
+takes over and the game goes on.
 
 ## Testing strategy
 

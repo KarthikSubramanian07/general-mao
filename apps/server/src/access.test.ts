@@ -4,7 +4,7 @@ import { BASE, connect, newTable, waitFor } from "./test-client.js";
 
 describe("what the public can reach on a table", () => {
   it("refuses a code that was never created, and says so", async () => {
-    for (const code of ["ZZZZZZ", "not-a-code", "ai-budget"]) {
+    for (const code of ["ZZZZZZ", "not-a-code", "spend-counter"]) {
       const c = await connect(code, "p", "Player");
       const first = await waitFor(() => c.messages[0]);
       expect(first).toMatchObject({ t: "error", code: "no_table" });
